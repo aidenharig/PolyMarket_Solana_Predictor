@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "polymarket-solana-predictor"
+version = "0.1.0"
+description = "Psycholinguistic predictor for Polymarket Solana Up/Down contracts"
+requires-python = ">=3.13"
+dynamic = ["dependencies"]
+
+[tool.setuptools.dynamic]
+dependencies = { file = ["requirements.txt"] }
+
+[tool.setuptools.packages.find]
+include = ["src*"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+addopts = "-ra"
+markers = [
+    "synthetic: pure unit tests on in-memory fixtures; need no files in data/",
+    "data: verify the real processed CSVs / raw metadata in data/; skipped when data/ is absent",
+]

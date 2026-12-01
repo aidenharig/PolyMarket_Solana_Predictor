@@ -1,15 +1,18 @@
-"""Stage 1: immutable raw ingestion -> data/raw/.
+"""Stage 1: immutable raw ingestion -> data/raw/.   Run from the repo root:  python -m src.ingestion.fetch_raw_financial
 
 - Polymarket Gamma /events/keyset by series_id (1h: 10122, 24h: 10086), full closed history (<= 365 days).
-- Binance SOLUSDT 1h klines spanning (earliest eventStartTime - 14d) .. (latest endDate + 1h).
-Payloads are stored unmodified; no filtering beyond the 365-day cap. Existing raw files are never overwritten
-unless --force is passed.
+- Binance SOLUSDT 1h klines spanning (earliest eventStartTime - 14d) .. min(latest endDate + 1h, last fully closed UTC
+  hour before the Binance fetch time), so an in-progress candle is never requested.
+Payloads are stored unmodified; no filtering beyond the 365-day cap.
+
+Immutability: each raw file is checked individually. An existing file is skipped (and reused to derive the Binance range)
+unless --force is passed, so a mid-run failure never forces previously saved pulls to be overwritten. Every write goes
+through a temp file and an atomic replace.
 """
 from __future__ import annotations
 
 import argparse
 import json
-import sys
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -17,12 +20,10 @@ from pathlib import Path
 import pandas as pd
 import requests
 
+from src.utils.http import get_with_backoff
+from src.utils.polymarket import SERIES, derive_event_start
+
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT))
-
-from src.utils.http import get_with_backoff  # noqa: E402
-from src.utils.polymarket import SERIES, derive_event_start  # noqa: E402
-
 RAW_DIR = ROOT / "data" / "raw"
 GAMMA_EVENTS_URL = "https://gamma-api.polymarket.com/events/keyset"
 BINANCE_URL = "https://api.binance.com/api/v3/klines"
@@ -31,6 +32,13 @@ BINANCE_RAW_FILE = "binance_solusdt_1h_raw.json"
 HISTORY_DAYS = 365
 LEAD_IN = timedelta(days=14)
 HOUR_MS = 3_600_000
+
+
+def last_closed_hour(fetched_at: datetime | pd.Timestamp) -> pd.Timestamp:
+    """Start of the current UTC hour: every candle opening before it is fully closed at `fetched_at`."""
+    ts = pd.Timestamp(fetched_at)
+    ts = ts.tz_localize("UTC") if ts.tzinfo is None else ts.tz_convert("UTC")
+    return ts.floor("h")
 
 
 def fetch_series_events(series_id: int, min_end: datetime) -> tuple[list[dict], int]:
@@ -58,11 +66,12 @@ def fetch_series_events(series_id: int, min_end: datetime) -> tuple[list[dict], 
 
 
 def fetch_binance_klines(start: pd.Timestamp, end: pd.Timestamp) -> tuple[list[list], str]:
+    """Klines with open_time in [start, end). `end` must be a closed-hour boundary (see last_closed_hour)."""
     url = BINANCE_URL
     cursor_ms, end_ms = int(start.timestamp() * 1000), int(end.timestamp() * 1000)
     rows: list[list] = []
     while cursor_ms < end_ms:
-        params = {"symbol": "SOLUSDT", "interval": "1h", "startTime": cursor_ms, "endTime": end_ms, "limit": 1000}
+        params = {"symbol": "SOLUSDT", "interval": "1h", "startTime": cursor_ms, "endTime": end_ms - 1, "limit": 1000}
         try:
             batch = get_with_backoff(url, params).json()
         except requests.HTTPError as exc:
@@ -79,50 +88,67 @@ def fetch_binance_klines(start: pd.Timestamp, end: pd.Timestamp) -> tuple[list[l
     return rows, url
 
 
+def _display(path: Path) -> str:
+    try:
+        return str(path.relative_to(ROOT))
+    except ValueError:
+        return str(path)
+
+
 def write_raw(path: Path, obj: dict, force: bool) -> None:
+    """Atomic write (temp file + replace). Refuses to replace an existing file unless force is set."""
     if path.exists() and not force:
         raise SystemExit(f"{path} already exists (raw data is immutable). Re-run with --force to replace it.")
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(obj, ensure_ascii=False))
-    tmp.replace(path)
-    print(f"saved {path.relative_to(ROOT)} ({path.stat().st_size / 1e6:.1f} MB)")
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        tmp.write_text(json.dumps(obj, ensure_ascii=False))
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
+    print(f"saved {_display(path)} ({path.stat().st_size / 1e6:.1f} MB)")
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--force", action="store_true", help="overwrite existing raw files")
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--force", action="store_true", help="re-fetch and replace raw files that already exist")
     args = ap.parse_args()
 
     now = datetime.now(timezone.utc)
     min_end = now - timedelta(days=HISTORY_DAYS)
-    if not args.force:
-        for name in [s["raw_file"] for s in SERIES.values()] + [BINANCE_RAW_FILE]:
-            if (RAW_DIR / name).exists():
-                raise SystemExit(f"{RAW_DIR / name} exists (raw data is immutable). Use --force to replace.")
 
     starts, ends = [], []
     for label, cfg in SERIES.items():
+        path = RAW_DIR / cfg["raw_file"]
         print(f"== Polymarket {label} (series_id={cfg['series_id']}) ==")
-        events, scanned = fetch_series_events(cfg["series_id"], min_end)
-        if not events:
-            raise SystemExit(f"no events returned for series {cfg['series_id']}")
+        if path.exists() and not args.force:
+            print(f"  {_display(path)} exists (immutable); skipping fetch, reusing it for the Binance range")
+            events = json.loads(path.read_text())["events"]
+        else:
+            events, scanned = fetch_series_events(cfg["series_id"], min_end)
+            if not events:
+                raise SystemExit(f"no events returned for series {cfg['series_id']}")
+            write_raw(path, {
+                "fetched_at": now.isoformat(), "endpoint": GAMMA_EVENTS_URL, "series_id": cfg["series_id"],
+                "history_cap_days": HISTORY_DAYS, "events_scanned": scanned, "events": events,
+            }, args.force)
         for ev in events:
             for m in ev.get("markets", []):
                 starts.append(derive_event_start(ev, m, cfg["horizon"])[0])
                 ends.append(pd.Timestamp(m.get("endDate") or ev["endDate"]).tz_convert("UTC"))
-        write_raw(RAW_DIR / cfg["raw_file"], {
-            "fetched_at": now.isoformat(), "endpoint": GAMMA_EVENTS_URL, "series_id": cfg["series_id"],
-            "history_cap_days": HISTORY_DAYS, "events_scanned": scanned, "events": events,
-        }, args.force)
 
+    bpath = RAW_DIR / BINANCE_RAW_FILE
+    if bpath.exists() and not args.force:
+        print(f"== Binance == {_display(bpath)} exists (immutable); skipping fetch")
+        return
+    fetched_at = datetime.now(timezone.utc)  # taken before the first request; Stage 2 drops candles closing after it
     b_start = min(starts) - LEAD_IN
-    b_end = min(max(ends) + pd.Timedelta(hours=1), pd.Timestamp(now))
-    print(f"== Binance SOLUSDT 1h {b_start} -> {b_end} ==")
+    b_end = min(max(ends) + pd.Timedelta(hours=1), last_closed_hour(fetched_at))
+    print(f"== Binance SOLUSDT 1h {b_start} -> {b_end} (exclusive) ==")
     klines, host = fetch_binance_klines(b_start, b_end)
     print(f"binance: {len(klines):,} klines via {host}")
-    write_raw(RAW_DIR / BINANCE_RAW_FILE, {
-        "fetched_at": now.isoformat(), "host": host, "symbol": "SOLUSDT", "interval": "1h",
+    write_raw(bpath, {
+        "fetched_at": fetched_at.isoformat(), "host": host, "symbol": "SOLUSDT", "interval": "1h",
         "requested_start": b_start.isoformat(), "requested_end": b_end.isoformat(),
         "columns": ["open_time", "open", "high", "low", "close", "volume", "close_time", "quote_volume",
                     "num_trades", "taker_base_vol", "taker_quote_vol", "ignore"],

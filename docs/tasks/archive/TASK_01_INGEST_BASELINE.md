@@ -1,3 +1,5 @@
+> ARCHIVED — Historical record from Phase 1A.
+
 # TASK_01_INGEST_BASELINE.md
 
 ## Objective

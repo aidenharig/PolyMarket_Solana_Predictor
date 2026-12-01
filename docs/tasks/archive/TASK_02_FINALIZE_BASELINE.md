@@ -1,3 +1,5 @@
+> ARCHIVED — Historical record from Phase 1A.
+
 # TASK_02_FINALIZE_BASELINE.md
 
 ## Objective

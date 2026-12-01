@@ -1,1 +1,78 @@
 # PolyMarket Solana Predictor
+
+Research pipeline and trading indicator that predicts the resolution (`Up=1`, `Down=0`) of short-horizon Solana
+(`SOL`) directional contracts on Polymarket. The thesis: psycholinguistic signals (anxiety, certainty, risk/reward
+focus) extracted from "smart money" Farcaster and Telegram communities add statistically significant out-of-sample
+predictive power over a purely financial time-series baseline. Evaluation uses Brier Skill Score and the
+Diebold-Mariano test on strictly chronological splits.
+
+**Status:** Phase 1A (financial baseline) is complete and locked. Phase 1B (Farcaster node map) is next.
+Full design, data schemas and constraints live in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), the shared source of truth.
+
+## Repository layout
+
+```
+src/ingestion/    Stage 1 raw pulls (fetch_raw_financial.py)
+src/features/     Stage 2 cleaning, alignment, QA (build_financial_baseline.py)
+src/utils/        http backoff, Polymarket constants/helpers
+src/models/       (Phase 3)        src/evaluation/  (Phase 4)
+tests/unit/       synthetic logic tests + data-backed verification tests
+data/raw/         immutable API pulls            (git-ignored)
+data/processed/   model-ready CSVs               (git-ignored)
+data/CHECKSUMS.sha256   SHA-256 of the 3 raw + 3 processed files (tracked)
+docs/             ARCHITECTURE.md, active task specs; docs/tasks/archive/ = history
+reports/          audit reports; reports/archive/ = superseded
+```
+
+## Setup
+
+Python 3.13 (developed on 3.13.2).
+
+```bash
+python3.13 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements-dev.txt     # runtime pins + pytest
+cp .env.example .env                    # fill in keys; .env is git-ignored
+```
+
+`.env` keys (needed from Phase 1B on; Binance and Polymarket public endpoints need no keys):
+`NEYNAR_API_KEY`, `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`.
+
+## Reproduce Phase 1A
+
+Always run from the repository root, as modules (`python -m ...`).
+
+**Stage 2 from the preserved raw files (offline, ~2 s, the reproducible step):**
+
+```bash
+python -m src.features.build_financial_baseline
+shasum -a 256 -c data/CHECKSUMS.sha256   # all 6 files must report OK
+```
+
+Stage 2 reads only `data/raw/`, makes no network calls, validates everything, and writes
+`data/processed/` only if every assertion passes (it raises otherwise).
+
+**Stage 1 (network; only for a fresh pull):**
+
+```bash
+python -m src.ingestion.fetch_raw_financial            # skips raw files that already exist
+python -m src.ingestion.fetch_raw_financial --force    # re-fetch and replace (needs explicit approval)
+```
+
+Stage 1 windows are relative to the run time (365 days back), so a new pull produces a different dataset than the
+locked one. `data/raw/` is git-ignored and immutable: back it up, and verify it with `data/CHECKSUMS.sha256`.
+A raw file that already exists is never overwritten without `--force`.
+
+## Tests
+
+```bash
+pytest                 # everything
+pytest -m synthetic    # pure unit tests; need no files in data/ (work on a fresh clone)
+pytest -m data         # verify the real CSVs; skipped automatically when data/ is absent
+```
+
+## Rules that keep the research valid
+
+See [`CLAUDE.md`](CLAUDE.md) for the full list. In short: never pool the `binance` and `chainlink_twap60` settlement
+regimes, split chronologically only, and never use `audit_lifetime_market_volume`, `endDate` or `outcome_up` as
+model inputs.

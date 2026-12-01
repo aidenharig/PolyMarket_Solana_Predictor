@@ -1,3 +1,5 @@
+> ARCHIVED — Historical record from Phase 1A.
+
 # TASK_03C_PROBE_DIRECTIONAL_MARKETS.md
 
 ## Objective

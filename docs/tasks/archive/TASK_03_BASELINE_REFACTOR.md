@@ -1,3 +1,5 @@
+> ARCHIVED — Historical record from Phase 1A.
+
 # TASK_03_BASELINE_REFACTOR.md
 
 ## Objective

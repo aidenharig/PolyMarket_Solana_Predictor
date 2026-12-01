@@ -1,3 +1,5 @@
+> ARCHIVED — Historical record from Phase 1A.
+
 # TASK_03E_LOCK_FINANCIAL_BASELINE.md
 
 ## Objective

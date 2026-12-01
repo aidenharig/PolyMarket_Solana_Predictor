@@ -1,3 +1,5 @@
+> ARCHIVED — Historical record from Phase 1A.
+
 # TASK_03D_REBUILD_FINANCIAL_BASELINE.md
 
 ## Objective

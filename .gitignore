@@ -5,6 +5,7 @@
 
 # Data (contents never committed; directory skeleton kept via .gitkeep)
 data/*
+!data/CHECKSUMS.sha256
 !data/*/
 data/*/*
 !data/*/.gitkeep
@@ -26,18 +27,18 @@ __pycache__/
 
 # Distribution / packaging
 .Python
-build/
-develop-eggs/
-dist/
-downloads/
-eggs/
+/build/
+/develop-eggs/
+/dist/
+/downloads/
+/eggs/
 .eggs/
-lib/
-lib64/
-parts/
-sdist/
-var/
-wheels/
+/lib/
+/lib64/
+/parts/
+/sdist/
+/var/
+/wheels/
 share/python-wheels/
 *.egg-info/
 .installed.cfg
@@ -71,8 +72,8 @@ coverage.xml
 # Virtual environments
 .venv/
 venv/
-env/
-ENV/
+/env/
+/ENV/
 
 # Type checkers / linters
 .mypy_cache/

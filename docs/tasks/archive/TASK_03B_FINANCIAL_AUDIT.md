@@ -1,3 +1,5 @@
+> ARCHIVED — Historical record from Phase 1A.
+
 # TASK_03B_FINANCIAL_AUDIT.md
 
 ## Objective

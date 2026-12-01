@@ -1,3 +1,5 @@
+> ARCHIVED — Historical record from Phase 1A.
+
 # Financial Baseline Audit
 
 Source: `data/processed/sol_financial_baseline.csv` (3,253 rows) | generated 2026-11-23 14:41 | read-only audit (Task 03B)

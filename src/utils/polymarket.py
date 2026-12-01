@@ -1,4 +1,4 @@
-"""Shared Polymarket helpers used by both pipeline stages."""
+"""Shared Polymarket helpers and constants used by both pipeline stages and the tests."""
 from __future__ import annotations
 
 import pandas as pd
@@ -7,6 +7,13 @@ SERIES = {
     "1h": {"series_id": 10122, "horizon": pd.Timedelta(hours=1), "raw_file": "polymarket_sol_1h_raw.json"},
     "24h": {"series_id": 10086, "horizon": pd.Timedelta(hours=24), "raw_file": "polymarket_sol_24h_raw.json"},
 }
+
+# Polymarket moved SOL settlement from Binance SOLUSDT to Chainlink SOL/USD TWAP-60 at this instant.
+# Used only as a fallback when a contract's resolutionSource/description text is ambiguous.
+ORACLE_MIGRATION_UTC = pd.Timestamp("2026-11-18T00:00:00Z")
+
+# Columns that must never be used as model inputs (post-resolution information or the target itself).
+BANNED_FEATURE_COLS = frozenset({"audit_lifetime_market_volume", "endDate", "outcome_up"})
 
 
 def derive_event_start(event: dict, market: dict, horizon: pd.Timedelta) -> tuple[pd.Timestamp, str]:
