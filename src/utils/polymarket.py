@@ -1,0 +1,22 @@
+"""Shared Polymarket helpers used by both pipeline stages."""
+from __future__ import annotations
+
+import pandas as pd
+
+SERIES = {
+    "1h": {"series_id": 10122, "horizon": pd.Timedelta(hours=1), "raw_file": "polymarket_sol_1h_raw.json"},
+    "24h": {"series_id": 10086, "horizon": pd.Timedelta(hours=24), "raw_file": "polymarket_sol_24h_raw.json"},
+}
+
+
+def derive_event_start(event: dict, market: dict, horizon: pd.Timedelta) -> tuple[pd.Timestamp, str]:
+    """Decision time for a contract plus where it came from.
+
+    Preference: market.eventStartTime -> event.eventStartTime -> endDate - horizon
+    (older contracts omit eventStartTime; for these series the window opens exactly `horizon` before endDate).
+    """
+    for src, obj in (("market", market), ("event", event)):
+        if obj.get("eventStartTime"):
+            return pd.Timestamp(obj["eventStartTime"]).tz_convert("UTC"), f"{src}.eventStartTime"
+    end = market.get("endDate") or event.get("endDate")
+    return pd.Timestamp(end).tz_convert("UTC") - horizon, "endDate-horizon"
