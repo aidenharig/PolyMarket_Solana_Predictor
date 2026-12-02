@@ -13,9 +13,12 @@ Full design, data schemas and constraints live in [`docs/ARCHITECTURE.md`](docs/
 
 ```
 src/ingestion/    Stage 1 raw pulls (fetch_raw_financial.py)
-src/features/     Stage 2 cleaning, alignment, QA (build_financial_baseline.py)
+src/features/     Stage 2 cleaning, alignment, QA (build_financial_baseline.py);
+                  Phase 2A lagged OHLCV features (build_financial_features.py)
 src/utils/        http backoff, Polymarket constants/helpers
-src/models/       (Phase 3)        src/evaluation/  (Phase 4)
+src/models/       Phase 3A financial control benchmark (train_financial_control.py)
+src/evaluation/  Phase 4A metrics: Brier/BSS/ECE/Diebold-Mariano (metrics.py)
+configs/          benchmark_split.json (locked chronological windows)
 tests/unit/       synthetic logic tests + data-backed verification tests
 data/raw/         immutable API pulls            (git-ignored)
 data/processed/   model-ready CSVs               (git-ignored)
@@ -51,6 +54,22 @@ shasum -a 256 -c data/CHECKSUMS.sha256   # all 6 files must report OK
 
 Stage 2 reads only `data/raw/`, makes no network calls, validates everything, and writes
 `data/processed/` only if every assertion passes (it raises otherwise).
+
+**Phase 2A features (offline, reads only `data/processed/`; not in `CHECKSUMS.sha256`):**
+
+```bash
+python -m src.features.build_financial_features   # -> data/processed/sol_1h_financial_features.csv
+```
+
+**Phase 3A/4A financial control benchmark (offline; not in `CHECKSUMS.sha256`):**
+
+```bash
+python -m src.models.train_financial_control   # -> configs/benchmark_split.json, data/processed/control_test_predictions.csv,
+                                               #    reports/control_benchmark_report.md
+```
+
+If `lightgbm` cannot load (missing system `libomp`; `brew install libomp`), it falls back to sklearn's
+`HistGradientBoostingClassifier` and records the backend in the report.
 
 **Stage 1 (network; only for a fresh pull):**
 
