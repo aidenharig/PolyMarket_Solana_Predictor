@@ -8,8 +8,10 @@ Diebold-Mariano test on strictly chronological splits.
 
 **Status:** Phase 1A (financial baseline) is complete and locked. Phase 2A features and the Phase 3A financial control benchmark are done.
 Farcaster (Phase 1B) and Telegram (Phase 1C) were audited and rejected as dead ends (see
-[`reports/archive/`](reports/archive/)). The next active track is the X (TwitterAPI.io) text stream, dynamically
-aligned to [`configs/benchmark_split.json`](configs/benchmark_split.json); it has no code yet.
+[`reports/archive/`](reports/archive/)). The active track is the X (TwitterAPI.io) text stream, dynamically aligned to
+[`configs/benchmark_split.json`](configs/benchmark_split.json): discovery (`TASK_09`) is done
+([audit](reports/x_discovery_audit.md)); the 150-account, 1-year tweet pull (`TASK_10`) is implemented and awaits
+approval to run.
 Full design, data schemas and constraints live in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), the shared source of truth.
 
 ## Repository layout
@@ -18,7 +20,8 @@ Full design, data schemas and constraints live in [`docs/ARCHITECTURE.md`](docs/
 src/ingestion/    Stage 1 raw pulls (fetch_raw_financial.py)
 src/features/     Stage 2 cleaning, alignment, QA (build_financial_baseline.py);
                   Phase 2A lagged OHLCV features (build_financial_features.py)
-src/utils/        http backoff, Polymarket constants/helpers
+src/ingestion/    ... also x_smart_money_map.py (Phase 1D X follow graph + probe), x_smart_money_corpus.py (tweet pull)
+src/utils/        http backoff, Polymarket constants/helpers, twitterapi.py (TwitterAPI.io client)
 src/models/       Phase 3A financial control benchmark (train_financial_control.py)
 src/evaluation/  Phase 4A metrics: Brier/BSS/ECE/Diebold-Mariano (metrics.py)
 configs/          benchmark_split.json (locked chronological windows)
@@ -41,7 +44,7 @@ pip install -r requirements-dev.txt     # runtime pins + pytest
 cp .env.example .env                    # fill in keys; .env is git-ignored
 ```
 
-`.env` keys (for the upcoming X text track; Binance and Polymarket public endpoints need no keys):
+`.env` keys (for the X text track; Binance and Polymarket public endpoints need no keys):
 `TWITTERAPI_IO_KEY`.
 
 ## Reproduce Phase 1A
@@ -73,6 +76,27 @@ python -m src.models.train_financial_control   # -> configs/benchmark_split.json
 
 If `lightgbm` cannot load (missing system `libomp`; `brew install libomp`), it falls back to sklearn's
 `HistGradientBoostingClassifier` and records the backend in the report.
+
+**Phase 1D X discovery (needs `TWITTERAPI_IO_KEY` in `.env` for the live pull only; paid API; not in `CHECKSUMS.sha256`):**
+
+```bash
+python -m src.ingestion.x_smart_money_map             # pulls raw once (skips if present), then builds CSV + audit
+python -m src.ingestion.x_smart_money_map --offline   # rebuild CSV + audit from the raw JSON; no network, no key
+python -m src.ingestion.x_smart_money_map --force     # re-pull (costs credits; needs explicit approval)
+```
+
+A full pull cost an estimated $0.71 (hard cap `--credit-budget`, default $5.00). Back up `data/raw/x_discovery_raw.json`.
+
+**Phase 1D X corpus (150 accounts, 1 year; the live pull is paid, about $31-38, hard cap $45):**
+
+```bash
+python -m src.ingestion.x_smart_money_corpus --dry-run   # cohort, shard plan, cost estimate; no network, no key
+python -m src.ingestion.x_smart_money_corpus             # paid pull (needs approval); re-run to resume
+python -m src.ingestion.x_smart_money_corpus --offline   # rebuild corpus CSV + audit from completed shards
+```
+
+The pull takes hours. Completed shards in `data/raw/x_smart_money_shards/` are never re-pulled without `--force`; back
+them up.
 
 **Stage 1 (network; only for a fresh pull):**
 
