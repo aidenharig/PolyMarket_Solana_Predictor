@@ -2,11 +2,14 @@
 
 Research pipeline and trading indicator that predicts the resolution (`Up=1`, `Down=0`) of short-horizon Solana
 (`SOL`) directional contracts on Polymarket. The thesis: psycholinguistic signals (anxiety, certainty, risk/reward
-focus) extracted from "smart money" Farcaster and Telegram communities add statistically significant out-of-sample
+focus) extracted from "smart money" social text add statistically significant out-of-sample
 predictive power over a purely financial time-series baseline. Evaluation uses Brier Skill Score and the
 Diebold-Mariano test on strictly chronological splits.
 
-**Status:** Phase 1A (financial baseline) is complete and locked. Phase 1B (Farcaster node map) is next.
+**Status:** Phase 1A (financial baseline) is complete and locked. Phase 2A features and the Phase 3A financial control benchmark are done.
+Farcaster (Phase 1B) and Telegram (Phase 1C) were audited and rejected as dead ends (see
+[`reports/archive/`](reports/archive/)). The next active track is the X (TwitterAPI.io) text stream, dynamically
+aligned to [`configs/benchmark_split.json`](configs/benchmark_split.json); it has no code yet.
 Full design, data schemas and constraints live in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), the shared source of truth.
 
 ## Repository layout
@@ -23,8 +26,8 @@ tests/unit/       synthetic logic tests + data-backed verification tests
 data/raw/         immutable API pulls            (git-ignored)
 data/processed/   model-ready CSVs               (git-ignored)
 data/CHECKSUMS.sha256   SHA-256 of the 3 raw + 3 processed files (tracked)
-docs/             ARCHITECTURE.md, active task specs; docs/tasks/archive/ = history
-reports/          audit reports; reports/archive/ = superseded
+docs/             ARCHITECTURE.md, active task specs (docs/tasks/); docs/tasks/archive/ = history
+reports/          audit reports; reports/archive/ = superseded and rejected
 ```
 
 ## Setup
@@ -38,8 +41,8 @@ pip install -r requirements-dev.txt     # runtime pins + pytest
 cp .env.example .env                    # fill in keys; .env is git-ignored
 ```
 
-`.env` keys (needed from Phase 1B on; Binance and Polymarket public endpoints need no keys):
-`NEYNAR_API_KEY`, `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`.
+`.env` keys (for the upcoming X text track; Binance and Polymarket public endpoints need no keys):
+`TWITTERAPI_IO_KEY`.
 
 ## Reproduce Phase 1A
 

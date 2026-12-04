@@ -81,7 +81,8 @@ venv/
 .pytype/
 .ruff_cache/
 
-# Telethon session files
+# Telethon session files (Telegram login state; never commit)
+.sessions/
 *.session
 *.session-journal
 
