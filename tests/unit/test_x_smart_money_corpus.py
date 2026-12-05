@@ -2,6 +2,7 @@
 import json
 import re
 import socket
+import zlib
 from datetime import timedelta
 
 import pandas as pd
@@ -78,7 +79,7 @@ def tweet(tid, when, author="toly", text="gm $SOL", **extra):
 
 
 class FakeSearch:
-    """Two pages per query: one tweet each, authored by the first handle, inside the requested window."""
+    """Two tweets per (first handle, since_time), newest first, one per page; honours until_time like the real API."""
 
     def __init__(self, fail_after=None, failure=402):
         self.calls, self.queries, self.fail_after, self.failure = 0, [], fail_after, failure
@@ -91,12 +92,14 @@ class FakeSearch:
         self.calls += 1
         query = params["query"]
         self.queries.append(query)
-        since = int(re.search(r"since_time:(\d+)", query).group(1))
+        since, until = map(int, re.findall(r"_time:(\d+)", query))
         author = re.search(r"from:(\w+)", query).group(1)
-        second = bool(params.get("cursor"))
-        when = pd.Timestamp(since + (7200 if second else 3600), unit="s", tz="UTC")
-        t = tweet(f"{abs(hash((query, second))) % 10**18}", when, author, isReply=second, isRetweet=False)
-        return self._response(200, {"tweets": [t], "has_next_page": not second, "next_cursor": "" if second else "p2"})
+        found = [tweet(f"{since}{off}{zlib.crc32(author.encode())}", pd.Timestamp(since + off, unit="s", tz="UTC"), author,
+                       isReply=off == 7200) for off in (7200, 3600) if since + off < until]
+        page = int(params.get("cursor") or 0)
+        more = page + 1 < len(found)
+        return self._response(200, {"tweets": found[page:page + 1], "has_next_page": more,
+                                    "next_cursor": str(page + 1) if more else ""})
 
     @staticmethod
     def _response(status, body):
@@ -227,22 +230,22 @@ def test_dry_run_uses_no_network_or_key_and_writes_only_the_cohort(paths, monkey
 @pytest.mark.parametrize("failure,code", [(402, 2), ("interrupt", 130), (401, 1)])
 def test_stop_midway_preserves_shards_and_resume_skips_them(paths, online, failure, code):
     total = plan_size(paths)
-    first = online(FakeSearch(fail_after=7, failure=failure))
+    first = online(FakeSearch(fail_after=14, failure=failure))  # 4 calls per shard: initial 2 pages + 2 dry restarts
     assert c.main(LIVE, paths) == code
     saved = {p.name: p.read_bytes() for p in paths.shards.glob("*.json")}
     assert len(saved) == 3  # the 4th shard was half pulled and is not written
     manifest = c.read_manifest(paths.manifest)
     assert manifest["completed_count"] == 3 and manifest["remaining_count"] == total - 3
-    assert manifest["credits_used_cumulative"] == 7 * 15 and manifest["status"] == "stopped"
+    assert manifest["credits_used_cumulative"] == 14 * 15 and manifest["status"] == "stopped"
     assert not paths.corpus.exists() and not paths.report.exists()
 
     second = online(FakeSearch())
     assert c.main(["--min-interval-sec", "0"], paths) == 0  # chunk size is picked up from the manifest
-    assert second.calls == 2 * (total - 3)
-    assert not set(second.queries) & set(first.queries[:6])
+    assert second.calls == 4 * (total - 3)
+    assert not set(second.queries) & set(first.queries[:12])
     assert all((paths.shards / name).read_bytes() == body for name, body in saved.items())
     manifest = c.read_manifest(paths.manifest)
-    assert manifest["status"] == "complete" and manifest["credits_used_cumulative"] == (7 + 2 * (total - 3)) * 15
+    assert manifest["status"] == "complete" and manifest["credits_used_cumulative"] == (14 + 4 * (total - 3)) * 15
 
     third = online(FakeSearch())
     assert c.main(LIVE, paths) == 0 and third.calls == 0
@@ -286,11 +289,123 @@ def test_page_cap_and_cursor_loop_are_flagged(paths, online):
     online(Endless())
     record = c.pull_shard(api.TwitterAPIClient(FAKE_KEY, 0, 10**9), shard, 5)
     assert record["hit_page_cap"] and record["pages_fetched"] == 5 and record["credits_used"] == 75
+    assert record["restarts_used"] == 0 and not record["hit_restart_cap"]
     looping = Endless()
     looping.cursor = lambda n: "same"
     online(looping)
     record = c.pull_shard(api.TwitterAPIClient(FAKE_KEY, 0, 10**9), shard, 50)
-    assert record["cursor_loop"] and not record["hit_page_cap"] and record["pages_fetched"] == 2
+    assert record["cursor_loop"] and not record["hit_page_cap"]
+    assert record["restarts_used"] == 2 and record["pages_fetched"] == 6  # a looping run is ended and restarted
+
+
+# ------------------------------------------------------------------ watermark-restart recovery
+class TruncatingSearch:
+    """Newest-first search over fixed tweets that claims "no next page" after `per_run` tweets of any cursor run."""
+
+    def __init__(self, stamps, per_run, page=2, empty_calls=()):
+        self.stamps, self.per_run, self.page, self.empty_calls = stamps, per_run, page, set(empty_calls)
+        self.queries = []
+
+    def __call__(self, url, params=None, headers=None, timeout=None):
+        self.queries.append(params["query"])
+        if len(self.queries) in self.empty_calls:
+            return FakeSearch._response(200, {"tweets": [], "has_next_page": False, "next_cursor": ""})
+        since, until = map(int, re.findall(r"_time:(\d+)", params["query"]))
+        found = sorted(((ts, tid) for tid, ts in self.stamps.items() if since <= ts < until), reverse=True)
+        found = found[:self.per_run]
+        start = int(params.get("cursor") or 0)
+        chunk = found[start:start + self.page]
+        more = start + self.page < len(found)
+        return FakeSearch._response(200, {
+            "tweets": [tweet(tid, pd.Timestamp(ts, unit="s", tz="UTC")) for ts, tid in chunk],
+            "has_next_page": more, "next_cursor": str(start + self.page) if more else ""})
+
+    def windows(self):
+        return [tuple(map(int, re.findall(r"_time:(\d+)", q))) for q in self.queries]
+
+
+def one_shard():
+    cohort, _ = c.select_smart_money_cohort(*make_inputs(), TRAIN_START)
+    return c.build_shard_plan(cohort, SPLIT)[0]
+
+
+def pull(shard, **kw):
+    return c.pull_shard(api.TwitterAPIClient(FAKE_KEY, 0, 10**9), shard, 150, **kw)
+
+
+@synthetic
+def test_premature_end_is_recovered_by_watermark_restart(online):
+    shard = one_shard()
+    since, until = shard["since_time"], shard["until_time"]
+    stamps = {str(100 + i): since + 1000 * (i + 1) for i in range(11)}
+    fake = online(TruncatingSearch(stamps, per_run=4))
+    record = pull(shard)
+    ids = [t["id"] for t in record["tweets"]]
+    assert sorted(ids) == sorted(stamps) and len(ids) == len(set(ids))
+    assert record["tweets_recovered_via_restart"] == 7 and record["runs"][0]["new"] == 4
+    assert record["restarts_used"] >= 4 and not (record["hit_restart_cap"] or record["hit_page_cap"])
+    assert [r["new"] for r in record["runs"][-2:]] == [0, 0]
+    windows = fake.windows()
+    assert {w[0] for w in windows} == {since} and windows[0][1] == until
+    assert windows[-1][1] == min(stamps.values()) + 1  # one-second overlap below the oldest saved tweet
+    assert record["query"] == shard["query"]
+
+
+@synthetic
+def test_transient_empty_first_reply_is_recovered(online):
+    shard = one_shard()
+    stamps = {str(100 + i): shard["since_time"] + 500 * (i + 1) for i in range(6)}
+    fake = online(TruncatingSearch(stamps, per_run=100, empty_calls={1}))
+    record = pull(shard)
+    assert len(record["tweets"]) == 6 and record["runs"][0]["new"] == 0
+    assert record["tweets_recovered_via_restart"] == 6
+    assert fake.windows()[1] == (shard["since_time"], shard["until_time"])  # unchanged while nothing is saved
+
+
+@synthetic
+def test_a_truly_empty_shard_needs_two_dry_restarts(online):
+    online(TruncatingSearch({}, per_run=10))
+    record = pull(one_shard())
+    assert record["tweets"] == [] and record["restarts_used"] == 2 and record["credits_used"] == 45
+
+
+@synthetic
+def test_same_second_tweets_are_preserved_without_looping(online):
+    shard = one_shard()
+    t = shard["since_time"] + 5000
+    stamps = {"900": t + 20, "899": t + 10, "505": t, "504": t, "503": t, "100": t - 10, "099": t - 20}
+    fake = online(TruncatingSearch(stamps, per_run=4))  # the first run is cut inside the shared second
+    record = pull(shard)
+    assert sorted(x["id"] for x in record["tweets"]) == sorted(stamps)
+    assert fake.windows()[2][1] == t + 1 and record["restarts_used"] <= 5 and not record["hit_restart_cap"]
+    # even a second holding more tweets than one run returns must terminate
+    stuck = online(TruncatingSearch({str(i): t for i in range(10)}, per_run=3))
+    record = pull(shard)
+    assert len(record["tweets"]) == 3 and record["restarts_used"] == 2 and len(stuck.queries) < 10
+
+
+@synthetic
+def test_restart_cap_is_flagged(online):
+    shard = one_shard()
+    online(TruncatingSearch({str(100 + i): shard["since_time"] + 100 * (i + 1) for i in range(40)}, per_run=2))
+    record = pull(shard, max_restarts=3)
+    assert record["hit_restart_cap"] and record["restarts_used"] == 3 and len(record["tweets"]) < 40
+    diag = c.shard_diagnostics([shard], {shard["name"]: record})
+    assert diag["restart_capped"] == [shard["name"]] and diag["recovered"] == record["tweets_recovered_via_restart"]
+
+
+@synthetic
+def test_shards_without_restart_recovery_are_refused(paths, online):
+    online(FakeSearch(fail_after=4))
+    assert c.main(LIVE, paths) == 2
+    path = next(paths.shards.glob("*.json"))
+    record = json.loads(path.read_text())
+    del record["restarts_used"]
+    path.write_text(json.dumps(record))
+    fake = online(FakeSearch())
+    with pytest.raises(c.PlanMismatch, match="watermark-restart"):
+        c.main(LIVE, paths)
+    assert fake.calls == 0
 
 
 # ------------------------------------------------------------------ cleaning, audit, determinism
@@ -347,6 +462,7 @@ def test_offline_rebuild_is_byte_identical_without_network(paths, online, monkey
     df = c.load_corpus(paths.corpus)
     assert len(df) == 2 * plan_size(paths) and df["tweet_id"].is_unique and df["is_reply"].mean() == 0.5
     report = paths.report.read_text()
+    assert "Watermark-restart recovery" in report and "Restart-capped shards: none" in report
     for heading in ("Pull status", "Cohort", "Per-split coverage", "Replies vs. original", "Author concentration",
                     "TASK_11 readiness"):
         assert heading in report

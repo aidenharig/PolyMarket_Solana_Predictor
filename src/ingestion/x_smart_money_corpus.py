@@ -5,7 +5,8 @@
     python -m src.ingestion.x_smart_money_corpus --offline    # rebuild corpus CSV + audit from completed shards
 
 Stage 1 writes one immutable shard per (handle batch, time chunk) to data/raw/x_smart_money_shards/, only after its
-pagination ends, plus a progress manifest. Completed shards are never re-pulled or overwritten without --force. The
+collection ends, plus a progress manifest. The search API can end early (or return nothing) while older tweets exist,
+so each shard is restarted below its oldest saved tweet until two restarts in a row add nothing. Completed shards are never re-pulled or overwritten without --force. The
 credit budget is cumulative across runs. Exit codes: 0 done, 2 HTTP 402, 3 budget cap, 130 Ctrl-C, 1 other failure.
 Stage 2 is pure and deterministic. Every date comes from configs/benchmark_split.json.
 """
@@ -16,6 +17,7 @@ import hashlib
 import json
 import math
 import re
+import time
 from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -37,6 +39,9 @@ WARMUP = timedelta(hours=48)
 MAX_HANDLES_PER_BATCH = 15
 DEFAULT_CHUNK_DAYS = 7
 DEFAULT_MAX_PAGES = 150
+DEFAULT_MAX_RESTARTS = 25
+DRY_RESTARTS_TO_STOP = 2
+RESTART_PAUSE_SEC = 2.0
 DEFAULT_BUDGET = 4_500_000
 PROGRESS_EVERY = 10
 
@@ -232,6 +237,9 @@ def load_completed_shards(directory: Path, plan: list[dict]) -> dict[str, dict]:
         if record.get("status") != "complete":
             continue
         shard = planned.get(path.stem)
+        if "restarts_used" not in record:
+            raise PlanMismatch(f"{path.name} was collected without watermark-restart recovery and may be truncated; "
+                               "move it aside before continuing")
         if shard is None or record.get("query") != shard["query"]:
             raise PlanMismatch(f"{path.name} does not match the current plan (cohort, window or --chunk-days changed). "
                                "Completed shards are never overwritten without --force.")
@@ -270,31 +278,82 @@ def compact_tweet(tweet: dict) -> dict:
             "lang": tweet.get("lang")}
 
 
-def pull_shard(client, shard: dict, max_pages: int) -> dict:
-    """Paginate one query to its end. Returns a complete record; any exception means nothing gets saved."""
-    search = discovery._retry_app_errors(lambda cursor: client.advanced_search_page(shard["query"], "Latest", cursor))
-    before = client.credits_used
-    tweets, seen, cursor, pages = [], set(), None, 0
-    hit_page_cap = cursor_loop = False
+def _cursor_run(search, page_budget: int, tweets: dict[str, dict]) -> dict:
+    """One fresh cursor pagination. New tweet_ids are added to `tweets`; the run ends wherever the API says it does."""
+    seen, cursor = set(), None
+    run = {"pages": 0, "returned": 0, "new": 0, "cursor_loop": False, "hit_page_cap": False}
     while True:
         payload = search(cursor)
-        pages += 1
-        tweets.extend(compact_tweet(t) for t in payload["tweets"])
+        run["pages"] += 1
+        run["returned"] += len(payload["tweets"])
+        for raw in payload["tweets"]:
+            tweet_id = str(raw.get("id") or "")
+            if tweet_id and tweet_id not in tweets:
+                tweets[tweet_id] = compact_tweet(raw)
+                run["new"] += 1
         cursor = payload.get("next_cursor")
         if payload.get("has_next_page") is False or not cursor:
-            break
+            return run
         if cursor in seen:
-            cursor_loop = True
-            break
-        if pages >= max_pages:
-            hit_page_cap = True
-            break
+            run["cursor_loop"] = True
+            return run
+        if run["pages"] >= page_budget:
+            run["hit_page_cap"] = True
+            return run
         seen.add(cursor)
+
+
+def _watermark(tweets: dict[str, dict], since: int, until: int) -> int | None:
+    """Second of the oldest saved tweet inside [since, until), or None if there is none."""
+    times = (parse_timestamp(t.get("createdAt")) for t in tweets.values())
+    inside = [int(t.timestamp()) for t in times if t and since <= t.timestamp() < until]
+    return min(inside, default=None)
+
+
+def pull_shard(client, shard: dict, max_pages: int, max_restarts: int = DEFAULT_MAX_RESTARTS,
+               pause_sec: float = RESTART_PAUSE_SEC) -> dict:
+    """Collect one shard with watermark-restart recovery. Returns a complete record; any exception saves nothing.
+
+    "No next page" (or an empty reply) is not trusted. After every cursor run a fresh search starts over the same
+    since_time with until_time = oldest saved second + 1 (unchanged while nothing is saved), until two consecutive
+    restarts add no new tweet_id. `max_pages` bounds the pages of all runs together.
+    """
+    before = client.credits_used
+    since, until = shard["since_time"], shard["until_time"]
+    tweets: dict[str, dict] = {}
+    runs: list[dict] = []
+    pages = restarts = dry = recovered = 0
+    hit_page_cap = hit_restart_cap = False
+    while True:
+        mark = _watermark(tweets, since, until)
+        run_until = until if mark is None else min(mark + 1, until)
+        query = build_from_query(shard["handles"], _iso(datetime.fromtimestamp(since, timezone.utc)),
+                                 _iso(datetime.fromtimestamp(run_until, timezone.utc)))
+        search = discovery._retry_app_errors(lambda cursor: client.advanced_search_page(query, "Latest", cursor))
+        run = _cursor_run(search, max_pages - pages, tweets)
+        pages += run["pages"]
+        runs.append({"until_time": run_until, **run})
+        if len(runs) > 1:
+            recovered += run["new"]
+            dry = 0 if run["new"] else dry + 1
+        if run["hit_page_cap"]:
+            hit_page_cap = True
+        elif dry >= DRY_RESTARTS_TO_STOP:
+            break
+        elif restarts >= max_restarts:
+            hit_restart_cap = True
+        elif pages >= max_pages:
+            hit_page_cap = True
+        if hit_page_cap or hit_restart_cap:
+            break
+        time.sleep(pause_sec)
+        restarts += 1
     return {"status": "complete", "batch_id": shard["batch_id"], "chunk_id": shard["chunk_id"],
-            "query": shard["query"], "since_time": shard["since_time"], "until_time": shard["until_time"],
-            "pages_fetched": pages, "hit_page_cap": hit_page_cap, "cursor_loop": cursor_loop,
-            "credits_used": client.credits_used - before, "fetched_at": _iso(datetime.now(timezone.utc)),
-            "tweets": tweets}
+            "query": shard["query"], "since_time": since, "until_time": until, "pages_fetched": pages,
+            "hit_page_cap": hit_page_cap, "cursor_loop": any(r["cursor_loop"] for r in runs),
+            "restarts_used": restarts, "tweets_recovered_via_restart": recovered, "hit_restart_cap": hit_restart_cap,
+            "runs": runs, "credits_used": client.credits_used - before,
+            "fetched_at": _iso(datetime.now(timezone.utc)), "tweets": list(tweets.values())}
 
 
 def run_pull(paths: Paths, plan: list[dict], params: dict, force: bool, min_interval_sec: float) -> int:
@@ -324,13 +383,13 @@ def run_pull(paths: Paths, plan: list[dict], params: dict, force: bool, min_inte
     checkpoint("running")
     try:
         for shard in todo:
-            record = pull_shard(client, shard, params["max_pages_per_shard"])
+            record = pull_shard(client, shard, params["max_pages_per_shard"], params["max_restarts"])
             write_text_atomic(shard_path(paths.shards, shard), client.redact(json.dumps(record, ensure_ascii=False)))
             done[shard["name"]] = record
             checkpoint("running")
-            if record["hit_page_cap"] or record["cursor_loop"]:
+            if record["hit_page_cap"] or record["hit_restart_cap"]:
                 print(f"  WARNING {shard['name']}: hit_page_cap={record['hit_page_cap']} "
-                      f"cursor_loop={record['cursor_loop']} (shard may be truncated)")
+                      f"hit_restart_cap={record['hit_restart_cap']} (shard may be truncated)")
             if len(done) % PROGRESS_EVERY == 0 or len(done) == len(plan):
                 total = sum(len(r["tweets"]) for r in done.values())
                 print(f"  shards {len(done)}/{len(plan)} | tweets {total:,} | "
@@ -452,15 +511,22 @@ def coverage_by_split(df: pd.DataFrame, split: dict) -> list[dict]:
 
 
 def shard_diagnostics(plan: list[dict], done: dict[str, dict]) -> dict:
-    capped, loops, suspects, empty = [], [], [], 0
+    capped, restart_capped, loops, suspects, empty = [], [], [], [], 0
+    restarts = recovered = recovered_shards = raw = 0
     for shard in plan:
         record = done.get(shard["name"])
         if record is None:
             continue
         if record["hit_page_cap"]:
             capped.append(shard["name"])
+        if record["hit_restart_cap"]:
+            restart_capped.append(shard["name"])
         if record.get("cursor_loop"):
             loops.append(shard["name"])
+        restarts += record["restarts_used"]
+        recovered += record["tweets_recovered_via_restart"]
+        recovered_shards += record["tweets_recovered_via_restart"] > 0
+        raw += len(record["tweets"])
         times = [t for t in (parse_timestamp(x.get("createdAt")) for x in record["tweets"]) if t]
         if not times:
             empty += 1
@@ -470,7 +536,8 @@ def shard_diagnostics(plan: list[dict], done: dict[str, dict]) -> dict:
             if first - shard["since_time"] > TRUNCATION_GAP.total_seconds():
                 suspects.append(shard["name"])
     return {"completed": sum(s["name"] in done for s in plan), "total": len(plan), "capped": capped, "loops": loops,
-            "suspect_truncated": suspects, "empty": empty}
+            "suspect_truncated": suspects, "empty": empty, "restart_capped": restart_capped, "restarts": restarts,
+            "recovered": recovered, "recovered_shards": recovered_shards, "raw_tweets": raw}
 
 
 def verdict(diag: dict, coverage: list[dict], top_share: float) -> tuple[str, list[str]]:
@@ -479,9 +546,9 @@ def verdict(diag: dict, coverage: list[dict], top_share: float) -> tuple[str, li
     floor = min(c["rolling_coverage"] for c in core)
     checks = [
         (complete, f"all shards complete: {diag['completed']}/{diag['total']}"),
-        (not (diag["capped"] or diag["loops"] or diag["suspect_truncated"]),
-         f"no capped, looping or suspected-truncated shards: {len(diag['capped'])} / {len(diag['loops'])} / "
-         f"{len(diag['suspect_truncated'])}"),
+        (not (diag["capped"] or diag["restart_capped"] or diag["suspect_truncated"]),
+         f"no page-capped, restart-capped or suspected-truncated shards: {len(diag['capped'])} / "
+         f"{len(diag['restart_capped'])} / {len(diag['suspect_truncated'])}"),
         (floor >= GO_ROLLING_COVERAGE, f"train/val/test {ROLLING_HOURS}h windows with >= {ROLLING_MIN_TWEETS} tweets: "
                                        f"worst split {floor:.1%} (need >= {GO_ROLLING_COVERAGE:.0%})"),
         (top_share <= MAX_AUTHOR_SHARE,
@@ -517,7 +584,11 @@ def build_corpus_audit_report(df: pd.DataFrame, drops: dict, cohort: pd.DataFram
          f"- Estimated cumulative spend: **{credits:,} credits = ${credits / CREDITS_PER_USD:.2f}** "
          f"({shard_credits:,} in the completed shards). Estimates from the published schedule, not the account balance.",
          f"- Page-capped shards: {', '.join(diag['capped']) or 'none'}.",
-         f"- Repeated-cursor shards: {', '.join(diag['loops']) or 'none'}.",
+         f"- Repeated-cursor shards (the run was ended and restarted): {', '.join(diag['loops']) or 'none'}.",
+         f"- Watermark-restart recovery: {diag['restarts']:,} restarts; **{diag['recovered']:,} tweets** "
+         f"({diag['recovered'] / diag['raw_tweets'] if diag['raw_tweets'] else 0.0:.1%} of {diag['raw_tweets']:,} "
+         f"stored) were returned only after a restart, in {diag['recovered_shards']} shards.",
+         f"- Restart-capped shards: {', '.join(diag['restart_capped']) or 'none'}.",
          f"- Suspected truncation (no tweet in the first {TRUNCATION_GAP.total_seconds() / 3600:.0f}h of a multi-account "
          f"shard): {', '.join(diag['suspect_truncated']) or 'none'}.", ""]
     L += table(["cleaning step", "tweets"], [[k, f"{v:,}"] for k, v in drops.items()] + [["kept", f"{len(df):,}"]])
@@ -633,8 +704,9 @@ def print_dry_run(paths: Paths, cohort: pd.DataFrame, stats: dict, plan: list[di
     for name, tweets in est["probe"].items():
         print(f"  TASK_09 probe rate, {name:<4}   : {_money(tweets)}")
     print(f"  cohort lifetime post rate  : {_money(est['lifetime'])}")
-    floor = len(plan) * 15
-    print(f"  not included: retries and 15-credit empty pages (about {floor:,} credits if every shard ends on one)")
+    confirm = len(plan) * DRY_RESTARTS_TO_STOP * 30
+    print(f"  not included: retries and restart confirmations (about {confirm:,} credits: {DRY_RESTARTS_TO_STOP} "
+          "dry restarts of ~30 credits per shard)")
     print(f"budget cap    : {params['credit_budget']:,} credits (${params['credit_budget'] / CREDITS_PER_USD:.2f}), "
           "cumulative across resumed runs")
     print(f"page cap      : {params['max_pages_per_shard']} pages (~{page_room:,} tweets) per shard; busiest shard "
@@ -654,6 +726,7 @@ def main(argv: list[str] | None = None, paths: Paths = Paths()) -> int:
     ap.add_argument("--min-interval-sec", type=float, default=0.15)
     ap.add_argument("--chunk-days", type=int, default=None, help=f"default: the manifest's, else {DEFAULT_CHUNK_DAYS}")
     ap.add_argument("--max-pages-per-shard", type=int, default=DEFAULT_MAX_PAGES)
+    ap.add_argument("--max-restarts", type=int, default=DEFAULT_MAX_RESTARTS)
     args = ap.parse_args(argv)
 
     split = load_split(paths.split)
@@ -670,6 +743,7 @@ def main(argv: list[str] | None = None, paths: Paths = Paths()) -> int:
     plan = build_shard_plan(cohort, split, chunk_days)
     start, end = corpus_window(split)
     params = {"chunk_days": chunk_days, "max_pages_per_shard": args.max_pages_per_shard,
+              "max_restarts": args.max_restarts,
               "credit_budget": args.credit_budget, "window_start": _iso(start), "window_end": _iso(end),
               "cohort_sha256": hashlib.sha256(",".join(cohort["username"]).encode()).hexdigest()}
     if not args.force:
