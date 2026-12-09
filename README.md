@@ -10,8 +10,9 @@ Diebold-Mariano test on strictly chronological splits.
 Farcaster (Phase 1B) and Telegram (Phase 1C) were audited and rejected as dead ends (see
 [`reports/archive/`](reports/archive/)). The active track is the X (TwitterAPI.io) text stream, dynamically aligned to
 [`configs/benchmark_split.json`](configs/benchmark_split.json): discovery (`TASK_09`) is done
-([audit](reports/x_discovery_audit.md)); for the 150-account, 1-year tweet pull (`TASK_10`), week 1 is collected with
-restart recovery against silent search truncation; weeks 2-53 await approval.
+([audit](reports/x_discovery_audit.md)); the 150-account, 1-year tweet pull (`TASK_10`) is complete: 530/530 shards, 167,614 tweets, about $25.85, collected with
+restart recovery against silent search truncation ([audit](reports/x_corpus_audit.md), `TASK_11` verdict CONDITIONAL:
+one shard is suspected truncated).
 Full design, data schemas and constraints live in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), the shared source of truth.
 
 ## Repository layout
@@ -87,7 +88,7 @@ python -m src.ingestion.x_smart_money_map --force     # re-pull (costs credits; 
 
 A full pull cost an estimated $0.71 (hard cap `--credit-budget`, default $5.00). Back up `data/raw/x_discovery_raw.json`.
 
-**Phase 1D X corpus (150 accounts, 1 year; the live pull is paid, about $37 projected, hard cap $45):**
+**Phase 1D X corpus (150 accounts, 1 year; pull complete: 530/530 shards, 167,614 tweets, about $25.85 of the $45 hard cap; a fresh pull is paid):**
 
 ```bash
 python -m src.ingestion.x_smart_money_corpus --dry-run   # cohort, shard plan, cost estimate; no network, no key
