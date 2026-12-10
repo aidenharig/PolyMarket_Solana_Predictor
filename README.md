@@ -13,7 +13,20 @@ Farcaster (Phase 1B) and Telegram (Phase 1C) were audited and rejected as dead e
 ([audit](reports/x_discovery_audit.md)); the 150-account, 1-year tweet pull (`TASK_10`) is complete: 530/530 shards, 167,614 tweets, about $25.85, collected with
 restart recovery against silent search truncation ([audit](reports/x_corpus_audit.md); one suspected-truncated shard
 was accepted without a re-pull). The hourly psychology feature matrix (`TASK_11`, LIWC-22 + local CryptoBERT, 23
-features) is built ([audit](reports/x_psychology_features_audit.md)); the ablation against the financial control is next.
+features) is built ([audit](reports/x_psychology_features_audit.md)).
+
+**Draft 1 result (`TASK_12`, [full report](reports/final_showdown_report.md)): null.** On 1,683 held-out hours, no
+price + psychology model beat both the price-only control and a constant base-rate guess. Test Brier (lower is better):
+
+| model | test Brier |
+|---|---|
+| constant base rate | 0.25012 |
+| price + LIWC-22 + activity | 0.25026 |
+| price + all psychology features | 0.25028 |
+| price only (locked control) | 0.25118 |
+| price + CryptoBERT + activity | 0.25202 |
+
+Psychology features also did not improve next-hour volatility forecasts (test R² 0.093 price only, 0.085 with them).
 Full design, data schemas and constraints live in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), the shared source of truth.
 
 ## Repository layout
@@ -26,6 +39,7 @@ src/features/     Stage 2 cleaning, alignment, QA (build_financial_baseline.py);
 src/ingestion/    ... also x_smart_money_map.py (Phase 1D X follow graph + probe), x_smart_money_corpus.py (tweet pull)
 src/utils/        http backoff, Polymarket constants/helpers, twitterapi.py (TwitterAPI.io client)
 src/models/       Phase 3A financial control benchmark (train_financial_control.py)
+src/modeling/     Phase 3B final ablation and significance tests (evaluate_ablation.py)
 src/evaluation/  Phase 4A metrics: Brier/BSS/ECE/Diebold-Mariano (metrics.py)
 configs/          benchmark_split.json (locked chronological windows)
 tests/unit/       synthetic logic tests + data-backed verification tests
@@ -79,6 +93,15 @@ python -m src.models.train_financial_control   # -> configs/benchmark_split.json
 
 If `lightgbm` cannot load (missing system `libomp`; `brew install libomp`), it falls back to sklearn's
 `HistGradientBoostingClassifier` and records the backend in the report.
+
+**Phase 3B final showdown (offline, deterministic, about 1 min; not in `CHECKSUMS.sha256`):**
+
+```bash
+python -m src.modeling.evaluate_ablation   # -> data/processed/ablation_test_predictions.csv,
+                                           #    reports/final_showdown_report.md, reports/figures/*.png
+```
+
+The test set has been scored. Do not change features, models or hyperparameters in response to its results.
 
 **Phase 1D X discovery (needs `TWITTERAPI_IO_KEY` in `.env` for the live pull only; paid API; not in `CHECKSUMS.sha256`):**
 
