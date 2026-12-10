@@ -58,11 +58,10 @@ Python 3.13 (developed on 3.13.2).
 python3.13 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements-dev.txt     # runtime pins + pytest
-cp .env.example .env                    # fill in keys; .env is git-ignored
 ```
 
-`.env` keys (for the X text track; Binance and Polymarket public endpoints need no keys):
-`TWITTERAPI_IO_KEY`.
+For the X text track, create a `.env` file (git-ignored) that sets `TWITTERAPI_IO_KEY`.
+Binance and Polymarket public endpoints need no keys.
 
 ## Reproduce Phase 1A
 

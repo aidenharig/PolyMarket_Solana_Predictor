@@ -1,7 +1,6 @@
 # Secrets (STRICTLY LOCAL)
 .env
 .env.*
-!.env.example
 
 # Data (contents never committed; directory skeleton kept via .gitkeep)
 data/*

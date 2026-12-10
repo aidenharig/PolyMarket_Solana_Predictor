@@ -15,7 +15,7 @@ Project: Polymarket Solana (SOL) Up/Down predictor. Financial baseline (Phase 1A
   no HTTP client, and must raise (writing nothing) if any validation fails.
 - Stage 1 (`src/ingestion/fetch_raw_financial.py`) is the only Phase 1A code allowed to touch the network; do not
   run it unless the user asks. Every network call goes through `src/utils/http.py::get_with_backoff`.
-- Secrets live only in `.env` (git-ignored). Never print, log or commit key values; `.env.example` holds names only.
+- Secrets live only in `.env` (git-ignored). Never print, log or commit key values.
 
 ## Modeling invariants
 - Never pool `settlement_oracle == "binance"` and `"chainlink_twap60"` rows in training or evaluation without the
