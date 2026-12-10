@@ -15,6 +15,11 @@ ORACLE_MIGRATION_UTC = pd.Timestamp("2026-11-18T00:00:00Z")
 # Columns that must never be used as model inputs (post-resolution information or the target itself).
 BANNED_FEATURE_COLS = frozenset({"audit_lifetime_market_volume", "endDate", "outcome_up"})
 
+# X text corpus: tweets are collected from this long before `train` starts, so early rows have full lookbacks.
+X_CORPUS_WARMUP = pd.Timedelta(hours=48)
+# Engagement as of pull time, i.e. accumulated after the decision time: never a model input or feature weight.
+X_POST_HOC_COLS = frozenset({"like_count", "reply_count", "retweet_count", "view_count"})
+
 
 def derive_event_start(event: dict, market: dict, horizon: pd.Timedelta) -> tuple[pd.Timestamp, str]:
     """Decision time for a contract plus where it came from.

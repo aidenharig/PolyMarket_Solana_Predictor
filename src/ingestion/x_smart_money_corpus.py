@@ -27,6 +27,7 @@ import pandas as pd
 
 from src.ingestion import x_smart_money_map as discovery
 from src.ingestion.x_smart_money_map import SOLANA_ANCHOR_HANDLES, build_from_query, load_split, write_text_atomic
+from src.utils.polymarket import X_CORPUS_WARMUP, X_POST_HOC_COLS
 from src.utils.twitterapi import (CREDITS_PER_TWEET, CREDITS_PER_USD, MAX_QUERY_CHARS, SEARCH_PAGE_SIZE,
                                   BudgetExceededError, InsufficientCreditsError, TwitterAPIClient, load_api_key,
                                   parse_timestamp)
@@ -35,7 +36,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 COHORT_SIZE = 150
 ANCHOR_REPLACEMENTS = {"0xMert_": "mert"}  # TASK_09: the listed handle no longer resolves
-WARMUP = timedelta(hours=48)
+WARMUP = X_CORPUS_WARMUP.to_pytimedelta()
 MAX_HANDLES_PER_BATCH = 15
 DEFAULT_CHUNK_DAYS = 7
 DEFAULT_MAX_PAGES = 150
@@ -58,8 +59,7 @@ CORPUS_COLS = ["tweet_id", "created_at", "author_username", "author_id", "is_see
                "is_quote", "like_count", "reply_count", "retweet_count", "view_count", "text"]
 KEY_COLS = ["tweet_id", "created_at", "author_username", "text"]
 COUNT_COLS = ["like_count", "reply_count", "retweet_count", "view_count"]
-# Engagement as of pull time, i.e. accumulated after the decision time: never a model input or feature weight.
-POST_HOC_COLS = frozenset(COUNT_COLS)
+POST_HOC_COLS = X_POST_HOC_COLS  # pull-time engagement: never a model input or feature weight
 
 
 @dataclass(frozen=True)

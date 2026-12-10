@@ -11,8 +11,9 @@ Farcaster (Phase 1B) and Telegram (Phase 1C) were audited and rejected as dead e
 [`reports/archive/`](reports/archive/)). The active track is the X (TwitterAPI.io) text stream, dynamically aligned to
 [`configs/benchmark_split.json`](configs/benchmark_split.json): discovery (`TASK_09`) is done
 ([audit](reports/x_discovery_audit.md)); the 150-account, 1-year tweet pull (`TASK_10`) is complete: 530/530 shards, 167,614 tweets, about $25.85, collected with
-restart recovery against silent search truncation ([audit](reports/x_corpus_audit.md), `TASK_11` verdict CONDITIONAL:
-one shard is suspected truncated).
+restart recovery against silent search truncation ([audit](reports/x_corpus_audit.md); one suspected-truncated shard
+was accepted without a re-pull). The hourly psychology feature matrix (`TASK_11`, LIWC-22 + local CryptoBERT, 23
+features) is built ([audit](reports/x_psychology_features_audit.md)); the ablation against the financial control is next.
 Full design, data schemas and constraints live in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), the shared source of truth.
 
 ## Repository layout
@@ -20,7 +21,8 @@ Full design, data schemas and constraints live in [`docs/ARCHITECTURE.md`](docs/
 ```
 src/ingestion/    Stage 1 raw pulls (fetch_raw_financial.py)
 src/features/     Stage 2 cleaning, alignment, QA (build_financial_baseline.py);
-                  Phase 2A lagged OHLCV features (build_financial_features.py)
+                  Phase 2A lagged OHLCV features (build_financial_features.py);
+                  Phase 2B X psychology features (build_psychology_features.py)
 src/ingestion/    ... also x_smart_money_map.py (Phase 1D X follow graph + probe), x_smart_money_corpus.py (tweet pull)
 src/utils/        http backoff, Polymarket constants/helpers, twitterapi.py (TwitterAPI.io client)
 src/models/       Phase 3A financial control benchmark (train_financial_control.py)
@@ -98,6 +100,19 @@ python -m src.ingestion.x_smart_money_corpus --offline   # rebuild corpus CSV + 
 
 The pull takes hours. Completed shards in `data/raw/x_smart_money_shards/` are never re-pulled without `--force`; back
 them up.
+
+**Phase 2B psychology features (local scoring; not in `CHECKSUMS.sha256`):**
+
+```bash
+python -m src.features.build_psychology_features --offline            # rebuild matrix + audit from cached scores
+python -m src.features.build_psychology_features                      # score what is not cached, then aggregate
+python -m src.features.build_psychology_features --stage liwc --force # re-score with LIWC-22 (about 10 min)
+python -m src.features.build_psychology_features --stage cryptobert --force   # about 80 min on Apple Silicon (MPS)
+```
+
+Output: `data/processed/x_psychology_features.csv`. LIWC scoring needs a licensed LIWC-22 install with the desktop app
+open (or pass a GUI export with `--liwc-csv`); the license is non-commercial academic. The first CryptoBERT run downloads
+`ElKulako/cryptobert` (about 500 MB, pinned revision) from Hugging Face. `--offline` needs neither.
 
 **Stage 1 (network; only for a fresh pull):**
 
