@@ -198,6 +198,24 @@ def test_breakeven_accuracy():
     assert ab.breakeven_accuracy(0.0, 0.01) == pytest.approx(0.51)
 
 
+# ------------------------------------------------------------------ figure labels
+@pytest.mark.synthetic
+def test_every_feature_has_a_unique_plain_english_label():
+    assert set(ab.FEATURE_PLAIN_LABELS) == set(ab.PRICE_FEATURES + ab.PSYCH_FEATURES)
+    labels = list(ab.FEATURE_PLAIN_LABELS.values())
+    assert len(set(labels)) == len(labels)
+    assert not any("_" in label for label in labels)
+    assert {ab.namespace(f) for f in ab.FEATURE_PLAIN_LABELS} <= set(ab.NAMESPACE_STYLES)
+
+
+@pytest.mark.synthetic
+def test_apa_number_drops_the_leading_zero():
+    assert ab.apa_number(0.250124, 4) == ".2501"
+    assert ab.apa_number(0.5, 2) == ".50"
+    assert ab.apa_number(-0.5, 2) == "\u2212.50"
+    assert ab.apa_number(1.0, 2) == "1.00"
+
+
 # ------------------------------------------------------------------ inputs
 @pytest.mark.synthetic
 def test_volatility_target_is_the_next_hour_absolute_log_return(tmp_path):

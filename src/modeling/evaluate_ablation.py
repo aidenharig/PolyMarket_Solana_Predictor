@@ -662,27 +662,262 @@ def build_report(res: dict) -> str:
 
 
 # ------------------------------------------------------------------ figures
-BLUE, ORANGE, AQUA, YELLOW = "#257de0", "#f47230", "#00b894", "#f2a600"
-INK, MUTED, GRID = "#191919", "#666666", "#e7e7e7"
-NAMESPACE_COLORS = {"fin": BLUE, "liwc": ORANGE, "cb": AQUA, "act": YELLOW}
-NAMESPACE_LABELS = {"fin": "price", "liwc": "LIWC-22", "cb": "CryptoBERT", "act": "activity"}
+# APA 7: nothing but the plot goes in the image. The figure number, title and Note belong in the manuscript.
+# Series are told apart by marker, line style or hatch as well as color, so they survive grayscale printing.
+FIGURE_WIDTH = 6.3  # inches; exports stay within an APA page's 6.5 in text width, so font sizes are true in Word
+FIGURE_DPI = 300
+INK, BLUE, VERMILLION, REFERENCE_GRAY, GRID = "#000000", "#0072B2", "#D55E00", "#6e6e6e", "#e5e5e5"
+APA_STYLE = {
+    "font.family": "sans-serif", "font.sans-serif": ["Arial", "Helvetica", "DejaVu Sans"], "font.size": 11,
+    "text.color": INK, "axes.labelcolor": INK, "axes.labelsize": 12.5, "axes.labelpad": 8,
+    "xtick.labelsize": 11, "ytick.labelsize": 11, "legend.fontsize": 10.5,
+    "figure.facecolor": "white", "axes.facecolor": "white", "savefig.facecolor": "white",
+    "axes.edgecolor": INK, "axes.linewidth": 1.0, "axes.spines.top": False, "axes.spines.right": False,
+    "axes.axisbelow": True, "grid.color": GRID, "grid.linewidth": 0.8,
+    "xtick.direction": "out", "ytick.direction": "out", "xtick.color": INK, "ytick.color": INK,
+    "xtick.major.size": 4, "ytick.major.size": 4, "xtick.major.width": 1.0, "ytick.major.width": 1.0,
+    "legend.frameon": True, "legend.framealpha": 1.0, "legend.edgecolor": "none", "legend.facecolor": "white",
+    "hatch.linewidth": 0.8,
+}
+FIGURE_TRACK_LABELS = {"a": "Price Only (Control)", "b1": "Price + LIWC-22", "b2": "Price + CryptoBERT",
+                       "b3": "Full Hybrid", "b0": "Tweet Psychology Only"}
+BASE_RATE_NAME = "Constant Base Rate"
+# namespace -> (legend label, fill, hatch, hatch color)
+NAMESPACE_STYLES = {"fin": ("Price and Trading", BLUE, "", INK),
+                    "act": ("Tweet Activity", "#E69F00", "////", INK),
+                    "cb": ("CryptoBERT Sentiment", "#007A55", "xxxx", "#ffffff"),
+                    "liwc": ("LIWC-22 Language", "#CC79A7", "....", INK)}
+FEATURE_PLAIN_LABELS = {
+    "fin_ret_1h": "Prior 1-Hour Price Change",
+    "fin_ret_3h": "Prior 3-Hour Price Change",
+    "fin_ret_6h": "Prior 6-Hour Price Change",
+    "fin_ret_12h": "Prior 12-Hour Price Change",
+    "fin_ret_24h": "Prior 24-Hour Price Change",
+    "fin_ret_72h": "Prior 3-Day Price Change",
+    "fin_ret_168h": "Prior 7-Day Price Change",
+    "fin_prev_body_ratio": "Prior-Hour Net Move Within Range",
+    "fin_prev_range_pct": "Prior-Hour Price Range (%)",
+    "fin_prev_upper_wick_ratio": "Prior-Hour Pullback From High",
+    "fin_prev_lower_wick_ratio": "Prior-Hour Rebound From Low",
+    "fin_vol_6h": "6-Hour Price Volatility",
+    "fin_vol_24h": "24-Hour Price Volatility",
+    "fin_vol_168h": "7-Day Price Volatility",
+    "fin_vol_ratio_6h_168h": "6-Hour vs. 7-Day Price Volatility",
+    "fin_parkinson_vol_24h": "24-Hour High–Low Price Volatility",
+    "fin_dist_sma_24h": "Price vs. Its 24-Hour Average",
+    "fin_dist_sma_168h": "Price vs. Its 7-Day Average",
+    "fin_rsi_14h": "14-Hour Price Momentum (RSI)",
+    "fin_up_frac_6h": "Prior 6-Hour Up-Hour Share",
+    "fin_up_frac_24h": "Prior 24-Hour Up-Hour Share",
+    "fin_vol_zscore_24h": "1-Hour Trading Volume Spike (z-score)",
+    "fin_vol_ratio_1h_24h": "1-Hour vs. 24-Hour Trading Volume",
+    "fin_volume_ratio_6h_168h": "6-Hour vs. 7-Day Trading Volume",
+    "fin_signed_vol_pressure_1h": "1-Hour Buying vs. Selling Pressure",
+    "fin_hour_sin": "Time of Day (6 a.m. vs. 6 p.m. UTC)",
+    "fin_hour_cos": "Time of Day (Midnight vs. Noon UTC)",
+    "fin_dow_sin": "Day of Week (Tuesday vs. Saturday)",
+    "fin_dow_cos": "Day of Week (Monday vs. Thursday)",
+    "liwc_tone_net_6h": "6-Hour Net Emotional Tone (LIWC-22)",
+    "liwc_emo_anx_6h": "6-Hour Anxiety Language (LIWC-22)",
+    "liwc_emo_anger_6h": "6-Hour Anger Language (LIWC-22)",
+    "liwc_certitude_6h": "6-Hour Certainty Language (LIWC-22)",
+    "liwc_tentat_6h": "6-Hour Tentative Language (LIWC-22)",
+    "liwc_cogproc_6h": "6-Hour Cognitive Processing (LIWC-22)",
+    "liwc_risk_6h": "6-Hour Risk Language (LIWC-22)",
+    "liwc_reward_6h": "6-Hour Reward Language (LIWC-22)",
+    "liwc_focusfuture_6h": "6-Hour Future Focus (LIWC-22)",
+    "liwc_tone_shock_6h_24h": "Recent Shift in Emotional Tone (LIWC-22)",
+    "liwc_anx_shock_6h_24h": "Recent Shift in Anxiety (LIWC-22)",
+    "cb_net_author_eq_1h": "1-Hour CryptoBERT Sentiment",
+    "cb_net_author_eq_3h": "3-Hour CryptoBERT Sentiment",
+    "cb_net_author_eq_24h": "24-Hour CryptoBERT Sentiment",
+    "cb_net_shock_1h_24h": "1-Hour vs. 24-Hour Sentiment Shift",
+    "cb_net_shock_3h_24h": "3-Hour vs. 24-Hour Sentiment Shift",
+    "cb_disagreement_3h": "3-Hour Sentiment Disagreement",
+    "cb_orig_net_6h": "6-Hour Original-Post CryptoBERT Sentiment",
+    "cb_anchor_minus_insider_6h": "6-Hour Anchor–Insider Sentiment Gap",
+    "act_tweet_count_1h": "1-Hour Insider Tweet Volume (log)",
+    "act_unique_authors_3h": "3-Hour Number of Active Authors",
+    "act_volume_zscore_1h_168h": "1-Hour Tweet Volume Spike (z-score)",
+    "act_reply_share_3h": "3-Hour Share of Tweets That Are Replies",
+}
 
 
-def _style(ax, title: str, note: str, grid_axis: str = "y") -> None:
-    ax.set_title(title, loc="left", color=INK, fontsize=11, pad=24)
-    ax.text(0, 1.02, note, transform=ax.transAxes, color=MUTED, fontsize=8, va="bottom")
-    ax.grid(axis=grid_axis, color=GRID, linewidth=0.8)
-    ax.set_axisbelow(True)
-    ax.tick_params(colors=MUTED, labelsize=8, length=0)
-    for side in ("top", "right"):
-        ax.spines[side].set_visible(False)
-    for side in ("left", "bottom"):
-        ax.spines[side].set_color("#c2c2c2")
+def apa_number(value: float, digits: int) -> str:
+    """APA 7 style for a statistic that cannot exceed 1 in size: no leading zero (.250, -.50)."""
+    text = f"{value:.{digits}f}"
+    sign, body = ("−", text[1:]) if text.startswith("-") else ("", text)
+    return sign + (body[1:] if body.startswith("0.") else body)
+
+
+def plot_brier_comparison(res: dict, plt):
+    """Test Brier score of each model, with the CI of its difference from the price-only control."""
+    from matplotlib.ticker import FuncFormatter, MultipleLocator
+
+    test = res["metrics"]["test"]
+    names = ("a", *PRIMARY)
+    ys = np.arange(len(names))[::-1]
+    a_brier, base_brier = test["a"]["brier"], test["base"]["brier"]
+    top = len(names) - 0.5
+
+    fig, ax = plt.subplots(figsize=(FIGURE_WIDTH, 4.3), layout="constrained")
+    # The reference lines stop below the headroom that holds the legend.
+    base_line = ax.vlines(base_brier, -0.5, top, color=VERMILLION, linewidth=2, linestyle=(0, (5, 3)),
+                          label=f"{BASE_RATE_NAME} ({apa_number(base_brier, 4)})")
+    control_line = ax.vlines(a_brier, -0.5, top, color=INK, linewidth=1.2, linestyle=(0, (1, 2)),
+                             label=f"Control Score ({apa_number(a_brier, 4)})")
+    lows, highs, interval = [a_brier, base_brier], [a_brier, base_brier], None
+    for y, name in zip(ys, names):
+        brier = test[name]["brier"]
+        lows.append(brier)
+        highs.append(brier)
+        if name == "a":
+            ax.plot(brier, y, "s", color=INK, markersize=9, zorder=4)
+        else:
+            r = res["vs_control"][name]
+            low, high = a_brier + r["ci_low"], a_brier + r["ci_high"]
+            interval = ax.errorbar(brier, y, xerr=[[brier - low], [high - brier]], fmt="o", color=BLUE, markersize=9,
+                                   elinewidth=2, capsize=5, capthick=2, zorder=4)
+            lows.append(low)
+            highs.append(high)
+        ax.annotate(apa_number(brier, 4), (brier, y), xytext=(6, 7), textcoords="offset points", ha="left",
+                    va="bottom", fontsize=11, zorder=5,
+                    bbox={"facecolor": "white", "edgecolor": "none", "pad": 0.8})
+    pad = 0.08 * (max(highs) - min(lows))
+    ax.set_xlim(min(lows) - pad, max(highs) + pad)
+    ax.set_ylim(-0.5, len(names) + 0.45)
+    ax.set_yticks(ys, [FIGURE_TRACK_LABELS[n] for n in names])
+    span = ax.get_xlim()[1] - ax.get_xlim()[0]
+    if 0.002 < span < 0.01:
+        ax.xaxis.set_major_locator(MultipleLocator(0.001))
+    else:
+        ax.locator_params(axis="x", nbins=5)
+    ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _: apa_number(v, 4)))
+    ax.set_xlabel("Forecast Error (Brier Score; Lower = Better)")
+    ax.grid(axis="x")
+    ax.legend([base_line, control_line, interval], [base_line.get_label(), control_line.get_label(),
+                                                    "95% CI vs. Control"],
+              loc="upper left", ncols=2, columnspacing=1.5, handlelength=2.2, borderaxespad=0.3)
+    return fig
+
+
+def plot_cumulative_diff(res: dict, plt):
+    """Running total of squared error saved by the best tweet model relative to each reference."""
+    from matplotlib import dates as mdates
+    from matplotlib.ticker import FuncFormatter
+
+    rows = part(res["data"], "test")
+    y = rows["outcome_up"].to_numpy(float)
+    times = rows["eventStartTime"].dt.tz_localize(None)
+    loss = lambda name: (y - res["preds"][name]["test"]) ** 2
+    best = loss(res["best_b"])
+    base_brier = res["metrics"]["test"]["base"]["brier"]
+    series = ((np.cumsum(loss("a") - best), f"Compared With {FIGURE_TRACK_LABELS['a']}", INK, "-"),
+              (np.cumsum(loss("base") - best),
+               f"Compared With {BASE_RATE_NAME} ({apa_number(base_brier, 4)})", VERMILLION, (0, (5, 2))))
+
+    fig, ax = plt.subplots(figsize=(FIGURE_WIDTH, 4.4), layout="constrained")
+    ax.axhline(0, color=REFERENCE_GRAY, linewidth=1.2)
+    for values, label, color, style in series:
+        ax.plot(times, values, color=color, linestyle=style, linewidth=1.8, label=label)
+    low = min(0.0, *(v.min() for v, *_ in series))
+    high = max(0.0, *(v.max() for v, *_ in series))
+    height = high - low
+    ceiling = high + 0.06 * height
+    ax.set_ylim(low - 0.30 * height, ceiling)  # empty band at the bottom for the legend
+    ax.set_yticks([t for t in ax.get_yticks() if low - 0.12 * height <= t <= ceiling])  # no gridline in that band
+    ax.xaxis.set_major_locator(mdates.AutoDateLocator(minticks=4, maxticks=6))
+    ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{mdates.num2date(v):%b} {mdates.num2date(v).day}"))
+    years = sorted({times.iloc[0].year, times.iloc[-1].year})
+    ax.set_xlabel(f"Date ({'–'.join(map(str, years))})")
+    ax.set_ylabel(f"Cumulative Forecast Error Saved by\n{FIGURE_TRACK_LABELS[res['best_b']]} (Above 0 = Better)")
+    ax.grid(axis="y")
+    ax.legend(loc="lower left", handlelength=2.8, borderaxespad=0.5)
+    return fig
+
+
+def plot_feature_effects(res: dict, plt):
+    """The 15 largest effects in the best tweet model, in plain English."""
+    from matplotlib.patches import Patch
+    from matplotlib.ticker import MaxNLocator
+
+    top = res["effects"].head(15).iloc[::-1]
+    positions = np.arange(len(top))
+    values = top.to_numpy()
+
+    fig, ax = plt.subplots(figsize=(FIGURE_WIDTH, 7.2), layout="constrained")
+    for position, (feature, value) in zip(positions, top.items()):
+        _, fill, hatch, hatch_color = NAMESPACE_STYLES[namespace(feature)]
+        ax.barh(position, value, height=0.7, color=fill, hatch=hatch, edgecolor=hatch_color, linewidth=0)
+        ax.barh(position, value, height=0.7, fill=False, edgecolor=INK, linewidth=0.8)
+    ax.vlines(0, -0.6, len(top) - 0.4, color=INK, linewidth=1.0)  # stops above the legend
+    ax.set_yticks(positions, [FEATURE_PLAIN_LABELS[f] for f in top.index], fontsize=10.5)
+    present = [ns for ns in NAMESPACE_STYLES if any(namespace(f) == ns for f in top.index)]
+    legend_rows = len(present)
+    ax.set_ylim(-0.9 - 0.95 * legend_rows, len(top) - 0.4)  # empty rows below the bars hold the legend
+    reach = float(np.abs(values).max()) or 1.0
+    ax.set_xlim(min(values.min(), 0) - 0.08 * reach, max(values.max(), 0) + 0.08 * reach)
+    ax.xaxis.set_major_locator(MaxNLocator(nbins=5, steps=[1, 2, 2.5, 5, 10]))
+    if res["effect_label"] == "standardized coefficient":
+        ax.set_xlabel("Model Weight (Standardized Coefficient)\n← Predicts Decrease    Predicts Increase →",
+                      fontsize=12, linespacing=1.5)
+    else:
+        ax.set_xlabel("Importance to the Model\n(Added Forecast Error When Shuffled)", fontsize=12)
+    limits = ax.get_xlim()
+    ticks = [t for t in ax.get_xticks() if limits[0] <= t <= limits[1]]
+    ax.vlines(ticks, -0.6, len(top) - 0.4, color=GRID, linewidth=0.8, zorder=0)  # gridlines, also above the legend
+    ax.set_xlim(limits)
+    handles = [Patch(facecolor=fill, hatch=hatch, edgecolor=hatch_color, linewidth=0, label=label)
+               for label, fill, hatch, hatch_color in (NAMESPACE_STYLES[ns] for ns in present)]
+    ax.legend(handles=handles, loc="lower left", handlelength=2.2, handleheight=1.2, borderaxespad=0.4)
+    return fig
+
+
+def plot_calibration(res: dict, plt):
+    """Reliability by decile of predicted probability: price-only control vs. the best tweet model."""
+    from matplotlib.ticker import FuncFormatter, MultipleLocator
+
+    y = part(res["data"], "test")["outcome_up"].to_numpy(float)
+    best_b = res["best_b"]
+    curves = ((FIGURE_TRACK_LABELS["a"], res["preds"]["a"]["test"], INK, "s", INK, "-"),
+              (FIGURE_TRACK_LABELS[best_b], res["preds"][best_b]["test"], BLUE, "o", "white", (0, (5, 2))))
+
+    fig, ax = plt.subplots(figsize=(FIGURE_WIDTH, 6.2), layout="constrained")
+    handles, lows, highs = [], [], []
+    for label, p, color, marker, face, style in curves:
+        rows = decile_table(y, p)
+        x = np.array([r["mean_p"] for r in rows])
+        observed = np.array([r["up_rate"] for r in rows])
+        error = 1.96 * np.sqrt(observed * (1 - observed) / np.array([r["n"] for r in rows]))
+        bars = ax.errorbar(x, observed, yerr=error, fmt="none", ecolor=color, elinewidth=1, capsize=3, alpha=0.55)
+        bars[2][0].set_linestyle(style)
+        handles += ax.plot(x, observed, color=color, linestyle=style, linewidth=1.8, marker=marker, markersize=7.5,
+                           markerfacecolor=face, markeredgewidth=1.6, label=label, zorder=3)
+        lows += [x.min(), (observed - error).min()]
+        highs += [x.max(), (observed + error).max()]
+    # Square axes on a .05 grid, with headroom above the data for the legend.
+    low = max(0.0, np.floor((min(lows) - 0.005) * 20) / 20)
+    high = min(1.0, np.ceil((max(highs) + 0.03) * 20) / 20)
+    handles += ax.plot([low, high], [low, high], color=REFERENCE_GRAY, linewidth=1.6, linestyle=(0, (1, 1.5)),
+                       label="Perfect Calibration", zorder=2)
+    ax.set_xlim(low, high)
+    ax.set_ylim(low, high)
+    ax.set_aspect("equal")
+    for axis in (ax.xaxis, ax.yaxis):
+        if high - low <= 0.5:
+            axis.set_major_locator(MultipleLocator(0.05))
+        axis.set_major_formatter(FuncFormatter(lambda v, _: apa_number(v, 2)))
+    ax.set_xlabel("Predicted Probability of Price Increase")
+    ax.set_ylabel("Observed Proportion of Price Increases")
+    ax.grid(True)
+    ax.legend(handles=handles, loc="upper left", handlelength=2.8, borderaxespad=0.4)
+    return fig
 
 
 def _save(fig, path: Path) -> None:
     buffer = io.BytesIO()
-    fig.savefig(buffer, format="png", dpi=200, bbox_inches="tight", metadata={"Software": None})
+    fig.savefig(buffer, format="png", dpi=FIGURE_DPI, bbox_inches="tight", pad_inches=0.1,
+                metadata={"Software": None})
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_bytes(buffer.getvalue())
@@ -694,88 +929,12 @@ def make_figures(res: dict, directory: Path) -> None:
     matplotlib.use("Agg")
     from matplotlib import pyplot as plt
 
-    test, best_b = res["metrics"]["test"], res["best_b"]
-    short = TRACK_LABELS[best_b].split(":")[0]
-
-    fig, ax = plt.subplots(figsize=(7.2, 3.6))
-    names = ("a", *PRIMARY)
-    ys = np.arange(len(names))[::-1]
-    a_brier, base_brier = test["a"]["brier"], test["base"]["brier"]
-    ax.axvline(a_brier, color=ORANGE, linewidth=1.5, label=f"Track A, price only ({a_brier:.5f})")
-    ax.axvline(base_brier, color=MUTED, linewidth=1.5, linestyle=(0, (4, 3)),
-               label=f"constant base rate ({base_brier:.5f})")
-    for y, name in zip(ys, names):
-        brier = test[name]["brier"]
-        if name == "a":
-            ax.plot(brier, y, "o", color=ORANGE, markersize=8)
-        else:
-            r = res["vs_control"][name]
-            ax.hlines(y, a_brier + r["ci_low"], a_brier + r["ci_high"], color=BLUE, linewidth=2)
-            ax.plot(brier, y, "o", color=BLUE, markersize=8)
-        ax.annotate(f"{brier:.5f}", (brier, y), xytext=(0, 9), textcoords="offset points", ha="center", fontsize=8,
-                    color=INK, zorder=5, bbox={"facecolor": "white", "edgecolor": "none", "pad": 1.0})
-    ax.set_yticks(ys, [TRACK_LABELS[n].replace(" (locked control)", "") for n in names])
-    ax.set_ylim(-0.6, len(names) - 0.4)
-    ax.set_xlabel("test Brier score (lower is better)", color=MUTED, fontsize=8)
-    ax.legend(frameon=False, fontsize=8, labelcolor=MUTED, loc="upper center", bbox_to_anchor=(0.4, -0.18), ncol=2)
-    _style(ax, "Held-out test Brier score by track", "Bars: 95% block-bootstrap CI of the difference from Track A",
-           grid_axis="x")
-    _save(fig, directory / FIGURE_NAMES[0])
-    plt.close(fig)
-
-    y_test = part(res["data"], "test")["outcome_up"].to_numpy(float)
-    fig, ax = plt.subplots(figsize=(5.4, 5.0))
-    curves = (("Track A, price only", res["preds"]["a"]["test"], ORANGE, "s"),
-              (f"{short} (best Track B on val)", res["preds"][best_b]["test"], BLUE, "o"))
-    lows, highs = [], []
-    for label, p, color, marker in curves:
-        rows = decile_table(y_test, p)
-        x = np.array([r["mean_p"] for r in rows])
-        obs = np.array([r["up_rate"] for r in rows])
-        err = 1.96 * np.sqrt(obs * (1 - obs) / np.array([r["n"] for r in rows]))
-        ax.vlines(x, obs - err, obs + err, color=color, linewidth=1, alpha=0.45)
-        ax.plot(x, obs, color=color, marker=marker, markersize=6, linewidth=1.5, label=label)
-        lows += [x.min(), (obs - err).min()]
-        highs += [x.max(), (obs + err).max()]
-    low, high = min(lows) - 0.01, max(highs) + 0.01
-    ax.plot([low, high], [low, high], color=MUTED, linewidth=1, linestyle=(0, (4, 3)), label="perfect calibration")
-    ax.set_xlim(low, high)
-    ax.set_ylim(low, high)
-    ax.set_xlabel("mean predicted P(Up) in decile", color=MUTED, fontsize=8)
-    ax.set_ylabel("observed Up rate", color=MUTED, fontsize=8)
-    ax.legend(frameon=False, fontsize=8, labelcolor=MUTED, loc="upper center", bbox_to_anchor=(0.45, -0.12), ncol=2)
-    _style(ax, "Reliability on the test set", "Deciles of predicted probability; bars: ±1.96 binomial SE")
-    _save(fig, directory / FIGURE_NAMES[1])
-    plt.close(fig)
-
-    times = part(res["data"], "test")["eventStartTime"].dt.tz_localize(None)
-    loss = lambda name: (y_test - res["preds"][name]["test"]) ** 2
-    fig, ax = plt.subplots(figsize=(7.2, 3.6))
-    ax.axhline(0, color="#c2c2c2", linewidth=1)
-    ax.plot(times, np.cumsum(loss("a") - loss(best_b)), color=ORANGE, linewidth=2, label="vs. Track A (price only)")
-    ax.plot(times, np.cumsum(loss("base") - loss(best_b)), color=BLUE, linewidth=2, label="vs. constant base rate")
-    ax.set_ylabel("cumulative Brier loss saved", color=MUTED, fontsize=8)
-    ax.legend(frameon=False, fontsize=8, labelcolor=MUTED)
-    fig.autofmt_xdate()
-    _style(ax, f"Cumulative advantage of {short} over each reference (test)",
-           f"Reference loss minus {short} loss, summed over time; above zero = {short} ahead")
-    _save(fig, directory / FIGURE_NAMES[2])
-    plt.close(fig)
-
-    top = res["effects"].head(15).iloc[::-1]
-    fig, ax = plt.subplots(figsize=(7.2, 5.0))
-    ax.barh(np.arange(len(top)), top.to_numpy(), height=0.65, color=[NAMESPACE_COLORS[namespace(f)] for f in top.index])
-    ax.axvline(0, color="#c2c2c2", linewidth=1)
-    ax.set_yticks(np.arange(len(top)), list(top.index))
-    ax.set_xlabel(res["effect_label"], color=MUTED, fontsize=8)
-    present = [ns for ns in NAMESPACE_COLORS if any(namespace(f) == ns for f in top.index)]
-    ax.legend(handles=[plt.Rectangle((0, 0), 1, 1, color=NAMESPACE_COLORS[ns]) for ns in present],
-              labels=[NAMESPACE_LABELS[ns] for ns in present], frameon=False, fontsize=8, labelcolor=MUTED,
-              loc="upper center", bbox_to_anchor=(0.4, -0.1), ncol=4)
-    _style(ax, f"Top 15 feature effects in {short}",
-           "Describes the fitted model; not evidence of out-of-sample predictive value", grid_axis="x")
-    _save(fig, directory / FIGURE_NAMES[3])
-    plt.close(fig)
+    plots = (plot_brier_comparison, plot_calibration, plot_cumulative_diff, plot_feature_effects)  # FIGURE_NAMES order
+    with matplotlib.rc_context(APA_STYLE):
+        for name, plot in zip(FIGURE_NAMES, plots, strict=True):
+            fig = plot(res, plt)
+            _save(fig, directory / name)
+            plt.close(fig)
 
 
 def main(paths: Paths = Paths(), grids: Grids = Grids(), locked: Locked = Locked()) -> dict:
